@@ -2,6 +2,8 @@
 
 SOCKS5-прокси для Telegram Desktop. Устанавливается на Debian 12/13 или Ubuntu.
 
+Версия для Windows https://github.com/SergeyNemo/tg-ws-proxy-console-Windows
+
 ## Требования
 
 - Linux-сервер с root/sudo;
