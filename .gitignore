@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+config/config.json
+logs/
+*.log
+
+zapret/bin/nfqws
+zapret/strategy.conf.bak
+zapret/.autohunt-result

@@ -1,0 +1,24 @@
+[Unit]
+Description=tg-ws-proxy service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/tg-ws-proxy
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/tg-ws-proxy
+ExecStart=/opt/tg-ws-proxy/venv/bin/python3 /opt/tg-ws-proxy/main.py
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/tg-ws-proxy/logs
+
+[Install]
+WantedBy=multi-user.target

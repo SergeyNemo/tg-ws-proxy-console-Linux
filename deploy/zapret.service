@@ -1,0 +1,19 @@
+[Unit]
+Description=zapret service
+Documentation=https://github.com/bol-van/zapret
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tg-ws-proxy/zapret
+ExecStart=/opt/tg-ws-proxy/zapret/nfqws-run.sh
+ExecStop=/opt/tg-ws-proxy/zapret/nfqws-run.sh --stop
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
