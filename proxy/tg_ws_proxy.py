@@ -22,6 +22,10 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 import certifi
 
+from .balancer import balancer
+from .h2_media import MediaH2Pool, bridge_media
+from .stats import stats as _stats
+
 
 DEFAULT_PORT      = 1080
 DEFAULT_BUF_KB    = 256
@@ -97,6 +101,8 @@ _CF_SFX = ''.join(chr(c) for c in (46, 99, 111, 46, 117, 107))
 
 SOCKET_BUFFER_SIZE: int = DEFAULT_BUF_KB * 1024
 WS_POOL_SIZE: int = DEFAULT_POOL_SIZE
+H2_MEDIA_ENABLED: bool = True
+_h2_pool: Optional[MediaH2Pool] = None
 
 _cfproxy_refresh_stop: threading.Event = threading.Event()
 
@@ -687,6 +693,20 @@ class _MsgSplitter:
         return parts
 
 
+class _MediaCtx:
+    __slots__ = ('clt_dec', 'clt_enc')
+
+    def __init__(self, init: bytes):
+        key = bytes(init[8:40])
+        iv = bytes(init[40:56])
+        cipher = Cipher(algorithms.AES(key), modes.CTR(iv))
+        self.clt_dec = cipher.encryptor()
+        self.clt_dec.update(b'\x00' * 64)
+        rev = bytes(init[8:56])[::-1]
+        cipher = Cipher(algorithms.AES(rev[:32]), modes.CTR(rev[32:]))
+        self.clt_enc = cipher.encryptor()
+
+
 def _ws_domains(dc: int, is_media) -> List[str]:
     if dc == 203:
         dc = 2
@@ -918,40 +938,6 @@ def _cleanup_expired_cooldowns():
     for key in [k for k, v in _tcp_retry_after.items() if v <= now]:
         _tcp_retry_after.pop(key, None)
         _tcp_failures.pop(key, None)
-
-
-
-class Stats:
-    def __init__(self):
-        self.connections_total        = 0
-        self.connections_active       = 0
-        self.connections_ws           = 0
-        self.connections_cfproxy      = 0
-        self.connections_tcp_fallback = 0
-        self.connections_http_rejected = 0
-        self.connections_passthrough  = 0
-        self.ws_errors                = 0
-        self.pool_hits                = 0
-        self.pool_misses              = 0
-        self.bytes_up                 = 0
-        self.bytes_down               = 0
-
-    def summary(self) -> str:
-        pool_total = self.pool_hits + self.pool_misses
-        pool_s = (f"{self.pool_hits}/{pool_total}" if pool_total else "n/a")
-        return (f"total={self.connections_total} active={self.connections_active} "
-                f"ws={self.connections_ws} "
-                f"cf={self.connections_cfproxy} "
-                f"tcp_fb={self.connections_tcp_fallback} "
-                f"http_pt={self.connections_http_rejected} "
-                f"pass={self.connections_passthrough} "
-                f"err={self.ws_errors} "
-                f"pool={pool_s} "
-                f"up={_human_bytes(self.bytes_up)} "
-                f"down={_human_bytes(self.bytes_down)}")
-
-
-_stats = Stats()
 
 
 
@@ -1316,6 +1302,27 @@ async def _handle_client(reader, writer):
         media_tag = (" media" if is_media
                      else (" media?" if is_media is None else ""))
 
+        if (is_media and H2_MEDIA_ENABLED and _h2_pool is not None
+                and dc_key not in _ws_blacklist):
+            proto_tag = init[56:60]
+            if proto_tag in (b'\xef\xef\xef\xef', b'\xee\xee\xee\xee',
+                             b'\xdd\xdd\xdd\xdd'):
+                try:
+                    channel = await _h2_pool.open(dc, label)
+                except Exception as exc:
+                    channel = None
+                    log.debug("[%s] H2 open failed: %s", label, _exc_text(exc))
+                if channel is not None:
+                    _stats.connections_cfproxy += 1
+                    _stats.connections_h2 += 1
+                    try:
+                        await bridge_media(reader, writer, channel,
+                                           _MediaCtx(init), proto_tag)
+                    except Exception as exc:
+                        log.warning("[%s] DC%d%s H2 bridge error: %s",
+                                    label, dc, media_tag, _exc_text(exc))
+                    return
+
         if dc_key in _ws_blacklist:
             log.debug("[%s] DC%d%s WS blacklisted -> TCP %s:%d",
                       label, dc, media_tag, dst, port)
@@ -1567,6 +1574,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
                host: str = '127.0.0.1'):
     global _dc_opt
     global CFPROXY_DOMAINS, CFPROXY_ACTIVE_DOMAIN, _cfproxy_pool_ready
+    global _h2_pool
     _dc_opt = dc_opt
 
     _ws_pool.reset()
@@ -1579,6 +1587,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
         CFPROXY_DOMAINS = list(CFPROXY_DOMAINS) or list(CFPROXY_DEFAULT_DOMAINS)
         if CFPROXY_DOMAINS:
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
+    _h2_pool = MediaH2Pool() if (H2_MEDIA_ENABLED and CFPROXY_ENABLED) else None
     _cfproxy_pool_ready = (
         asyncio.Event()
         if CFPROXY_ENABLED and not CFPROXY_CUSTOM_DOMAINS
@@ -1599,6 +1608,8 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
             log.warning("Initial CF proxy domain refresh failed: %s", exc)
         if CFPROXY_DOMAINS and not CFPROXY_ACTIVE_DOMAIN:
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
+        if CFPROXY_DOMAINS:
+            balancer.update_domains_list(list(CFPROXY_DOMAINS))
         start_cfproxy_domain_refresh(initial_fetch=False)
         _cfproxy_pool_ready.set()
 
@@ -1619,6 +1630,8 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
                  CFPROXY_ACTIVE_DOMAIN or "-")
     log.info("  Socket buffer: %dKB | WS pool size: %d",
              SOCKET_BUFFER_SIZE // 1024, WS_POOL_SIZE)
+    if _h2_pool is not None:
+        log.info("  H2 media: enabled (multiplexed via CF)")
     log.info("=" * 60)
     log.info("  Configure Telegram Desktop:")
     if SOCKS5_AUTH_ENABLED:

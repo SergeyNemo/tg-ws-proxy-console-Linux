@@ -229,6 +229,7 @@ cfg['host'] = host
 cfg['port'] = int(port)
 cfg['username'] = user
 cfg['password'] = password
+cfg.setdefault('h2_media', True)
 with open(path, 'w', encoding='utf-8') as f:
     json.dump(cfg, f, indent=2, ensure_ascii=False)
     f.write('\n')
@@ -269,13 +270,10 @@ else
     STRATEGY_NAME="$(printf '%s\n' "$VERIFY_PLAIN" \
         | sed -n 's/^\[+\] стратегия: //p' | head -1)"
     if [ "$VERIFY_OK" -eq 1 ]; then
-        if printf '%s\n' "$VERIFY_PLAIN" | grep -q 'стратегия не требуется'; then
-            STRATEGY_MSG="не требуется (WS открыт без zapret)"
-        else
-            STRATEGY_MSG="$(printf '%s\n' "$VERIFY_PLAIN" \
-                | grep -oE 'работает \(WS [0-9]+/[0-9]+\)' | tail -1)"
-            [ -n "$STRATEGY_MSG" ] || STRATEGY_MSG="работает"
-        fi
+        STRATEGY_MSG="$(printf '%s\n' "$VERIFY_PLAIN" \
+            | grep -E 'работает \(WS [0-9]+/[0-9]+\)|не требуется' | tail -1 \
+            | sed 's/^.*ИТОГ: //')"
+        [ -n "$STRATEGY_MSG" ] || STRATEGY_MSG="работает"
     else
         STRATEGY_STATE="recheck"
     fi
@@ -327,10 +325,10 @@ case "$STRATEGY_STATE" in
     ok)
         if [ -n "$STRATEGY_NAME" ]; then
             echo "  Стратегия:     $STRATEGY_NAME"
-            echo "                 $STRATEGY_MSG"
         else
             echo "  Стратегия:     ${STRATEGY_MSG:-см. $HERE/zapret/strategy.conf}"
         fi
+        [ -n "$STRATEGY_NAME" ] && echo "                 $STRATEGY_MSG" || true
         ;;
     *)
         echo "  Стратегия:     ${STRATEGY_MSG:-не работает}"
