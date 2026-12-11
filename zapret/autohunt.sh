@@ -199,6 +199,46 @@ VARIANT_NAMES=(
 )
 VARIANT_COUNT="${#VARIANT_NAMES[@]}"
 
+strategy_norm() {
+    tr -d '\r' \
+        | grep -v -e '^#' -e '^$' \
+        | sed -e 's/[[:space:]]*$//' \
+              -e "s#{BIN}#$BIN_DIR#g" \
+              -e "s#{LISTS}#$LIST_DIR#g" \
+        | sort
+}
+
+strategy_variant() {
+    local cur i
+    cur="$(strategy_args | strategy_norm)"
+    for i in $(seq 1 "$VARIANT_COUNT"); do
+        if [ "$cur" = "$(variant_lines "$i" | strategy_norm)" ]; then
+            echo "$i"
+            return 0
+        fi
+    done
+    return 1
+}
+
+strategy_title() {
+    local id
+    if id="$(strategy_variant 2>/dev/null)"; then
+        echo "вариант $id — ${VARIANT_NAMES[$((id - 1))]}"
+    else
+        echo "своя (не совпадает с вариантами autohunt)"
+    fi
+}
+
+strategy_signature() {
+    local args
+    args="$(strategy_args)"
+    printf 'desync=%s; fooling=%s; repeats=%s; filter-tcp=%s' \
+        "$(printf '%s\n' "$args" | sed -n 's/^--dpi-desync=//p' | head -n1)" \
+        "$(printf '%s\n' "$args" | sed -n 's/^--dpi-desync-fooling=//p' | head -n1)" \
+        "$(printf '%s\n' "$args" | sed -n 's/^--dpi-desync-repeats=//p' | head -n1)" \
+        "$(printf '%s\n' "$args" | sed -n 's/^--filter-tcp=//p' | head -n1)"
+}
+
 build_strategy() {
     variant_lines "$1" | sed "s#$BIN_DIR#{BIN}#g; s#$LIST_DIR#{LISTS}#g"
 }
@@ -217,10 +257,16 @@ info "цель проверки: $TARGET_HOST ($TARGET_IP), попыток: $ATT
 BEST=0 BEST_SCORE=-1 BEST_WS=""
 
 if [ "$MODE" = "verify" ]; then
+    info "стратегия: $(strategy_title)"
+    info "ключевые параметры: $(strategy_signature)"
+    info "полные параметры ($STRATEGY):"
+    strategy_args | sed 's/^/    /'
+    info "сначала проверяю без zapret, затем с текущей стратегией; рабочая = не менее 2 из $ATTEMPTS"
     stop_nfqws
     before="$(count_ws)"
     if [ "$before" -ge "$ATTEMPTS" ]; then
         info "WS-путь открыт и без zapret ($before/$ATTEMPTS) — стратегия не нужна"
+        info "ИТОГ: стратегия не требуется (WS $before/$ATTEMPTS без zapret)"
         exit 0
     fi
     info "без zapret WS: $before/$ATTEMPTS — проверяю текущую стратегию..."
@@ -228,9 +274,11 @@ if [ "$MODE" = "verify" ]; then
     after="$(run_variant "${cur[@]}")"
     if [ "$after" -ge 2 ]; then
         info "текущая стратегия работает (WS $after/$ATTEMPTS)"
+        info "ИТОГ: стратегия работает (WS $after/$ATTEMPTS)"
         exit 0
     fi
     warn "текущая стратегия не спасает WS ($after/$ATTEMPTS) — нужен подбор"
+    warn "ИТОГ: стратегия не работает (WS $after/$ATTEMPTS)"
     exit 1
 fi
 

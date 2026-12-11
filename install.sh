@@ -252,6 +252,7 @@ fi
 echo
 STRATEGY_STATE="ok"
 STRATEGY_MSG=""
+STRATEGY_NAME=""
 if ! tr -d '\r' < "$HERE/zapret/strategy.conf" 2>/dev/null \
         | grep -v -e '^#' -e '^$' >/dev/null; then
     info "Стратегии ещё нет — подбираю под провайдера (может занять ~1 минуту)..."
@@ -262,10 +263,19 @@ if ! tr -d '\r' < "$HERE/zapret/strategy.conf" 2>/dev/null \
     fi
 else
     info "Стратегия уже есть — проверяю, что она работает..."
-    if ./zapret/autohunt.sh --verify >/tmp/tgws-verify.log 2>&1; then
-        STRATEGY_MSG="$(grep -oE 'текущая стратегия работает \(WS [0-9]+/[0-9]+\)|стратегия не нужна' \
-            /tmp/tgws-verify.log | tail -1)"
-        [ -n "$STRATEGY_MSG" ] || STRATEGY_MSG="стратегия работает"
+    VERIFY_OK=1
+    ./zapret/autohunt.sh --verify 2>&1 | tee /tmp/tgws-verify.log || VERIFY_OK=0
+    VERIFY_PLAIN="$(sed 's/\x1b\[[0-9;]*m//g' /tmp/tgws-verify.log)"
+    STRATEGY_NAME="$(printf '%s\n' "$VERIFY_PLAIN" \
+        | sed -n 's/^\[+\] стратегия: //p' | head -1)"
+    if [ "$VERIFY_OK" -eq 1 ]; then
+        if printf '%s\n' "$VERIFY_PLAIN" | grep -q 'стратегия не требуется'; then
+            STRATEGY_MSG="не требуется (WS открыт без zapret)"
+        else
+            STRATEGY_MSG="$(printf '%s\n' "$VERIFY_PLAIN" \
+                | grep -oE 'работает \(WS [0-9]+/[0-9]+\)' | tail -1)"
+            [ -n "$STRATEGY_MSG" ] || STRATEGY_MSG="работает"
+        fi
     else
         STRATEGY_STATE="recheck"
     fi
@@ -314,7 +324,14 @@ echo "  Логин/пароль:  $ASK_USER / $ASK_PASS"
 echo "                 (меняются в $HERE/config/config.json)"
 
 case "$STRATEGY_STATE" in
-    ok) echo "  Стратегия:     ${STRATEGY_MSG:-см. $HERE/zapret/strategy.conf}" ;;
+    ok)
+        if [ -n "$STRATEGY_NAME" ]; then
+            echo "  Стратегия:     $STRATEGY_NAME"
+            echo "                 $STRATEGY_MSG"
+        else
+            echo "  Стратегия:     ${STRATEGY_MSG:-см. $HERE/zapret/strategy.conf}"
+        fi
+        ;;
     *)
         echo "  Стратегия:     ${STRATEGY_MSG:-не работает}"
         echo "                 Точный подбор: blockcheck.sh из bol-van/zapret,"
@@ -339,5 +356,6 @@ echo "  Статус:           systemctl status zapret tg-ws-proxy"
 echo "  Логи прокси:      journalctl -u tg-ws-proxy -f"
 echo "  Логи zapret:      journalctl -u zapret -f"
 echo "  Проверка zapret:  sudo $HERE/zapret/nfqws-run.sh --test"
+echo "  Показать стратегию: sudo $HERE/zapret/autohunt.sh --verify"
 echo "  Подбор стратегии: sudo $HERE/zapret/autohunt.sh"
 echo
